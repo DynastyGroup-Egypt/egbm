@@ -1065,7 +1065,7 @@ const MERCH_CATS=CATS.filter(c=>c.id!=='all');
 const MERCH_LIMIT=3;
 let merchDb=[];
 try{const r=localStorage.getItem(MERCH_KEY);if(r)merchDb=JSON.parse(r)||[];}catch(e){}
-function saveMerch(){try{localStorage.setItem(MERCH_KEY,JSON.stringify(merchDb));}catch(e){}}
+function saveMerch(){try{localStorage.setItem(MERCH_KEY,JSON.stringify(merchDb));}catch(e){}sbPush('merchants');}
 function findMerch(id){return merchDb.find(m=>m.id===id)||null;}
 function myMerchants(){const u=curUser();if(!u)return [];return merchDb.filter(m=>m.owner===u.phone);}
 function merchCatZh(c){return (CATMAP[c]||{}).zh||'其他';}
@@ -1137,8 +1137,8 @@ const OFFERS_KEY='egbm_offers',DEMANDS_KEY='egbm_demands';
 let offersDb=[],demandsDb=[];
 try{const r=localStorage.getItem(OFFERS_KEY);if(r)offersDb=JSON.parse(r)||[];}catch(e){}
 try{const r=localStorage.getItem(DEMANDS_KEY);if(r)demandsDb=JSON.parse(r)||[];}catch(e){}
-function saveOffers(){try{localStorage.setItem(OFFERS_KEY,JSON.stringify(offersDb));}catch(e){}}
-function saveDemands(){try{localStorage.setItem(DEMANDS_KEY,JSON.stringify(demandsDb));}catch(e){}}
+function saveOffers(){try{localStorage.setItem(OFFERS_KEY,JSON.stringify(offersDb));}catch(e){}sbPush('offers');}
+function saveDemands(){try{localStorage.setItem(DEMANDS_KEY,JSON.stringify(demandsDb));}catch(e){}sbPush('demands');}
 function findOffer(id){return offersDb.find(o=>o.id===id)||null;}
 function findDemand(id){return demandsDb.find(d=>d.id===id)||null;}
 function storeOf(owner){return merchDb.find(m=>m.owner===owner)||null;}
@@ -1278,7 +1278,7 @@ let usersDb={},session=null,usedCodes=[];
 try{usersDb=JSON.parse(localStorage.getItem(USERS_KEY)||'{}')||{};}catch(e){}
 try{session=JSON.parse(localStorage.getItem(SESSION_KEY)||'null');}catch(e){}
 try{usedCodes=JSON.parse(localStorage.getItem(USED_KEY)||'[]')||[];}catch(e){}
-function saveUsers(){try{localStorage.setItem(USERS_KEY,JSON.stringify(usersDb));}catch(e){}}
+function saveUsers(){try{localStorage.setItem(USERS_KEY,JSON.stringify(usersDb));}catch(e){}sbPush('users');}
 function saveSession(){try{localStorage.setItem(SESSION_KEY,JSON.stringify(session));}catch(e){}}
 function saveUsed(){try{localStorage.setItem(USED_KEY,JSON.stringify(usedCodes));}catch(e){}}
 function curUser(){return session&&usersDb[session]?usersDb[session]:null;}
@@ -1782,6 +1782,110 @@ document.addEventListener('change',function(e){
 /* ---------- 17. 启动 ---------- */
 applyLangDir();
 render();
+/* ---------- 18. 云端同步（Supabase：账号 / 商家入驻 / 商家上架 / 采购意向 多设备共享） ---------- */
+var SB_CFG={url:'https://qbufoecvqqleciucrfzj.supabase.co',key:'sb_publishable_elIb0MeqZGPB3jKuD9PrJw_pHZNX6ZC'};
+var SB_TAB={users:'egbm_users',merchants:'egbm_merchants',offers:'egbm_offers',demands:'egbm_demands'};
+var SB_KINDS=['users','merchants','offers','demands'];
+var sbShadow={users:{},merchants:{},offers:{},demands:{}};
+var sbReady=false,sbBusy=false,sbAgain=false,sbPulling=false,sbWarned=false,sbRetryTimer=null;
+var sbTimers={};
+function sbOn(){try{return typeof window!=='undefined'&&typeof window.fetch==='function'&&typeof navigator!=='undefined'&&navigator.onLine!==false;}catch(e){return false;}}
+function sbReq(method,table,query,body,prefer){
+ var h={'apikey':SB_CFG.key,'Authorization':'Bearer '+SB_CFG.key,'Content-Type':'application/json'};
+ if(prefer)h['Prefer']=prefer;
+ return window.fetch(SB_CFG.url+'/rest/v1/'+table+(query||''),{method:method,headers:h,body:body?JSON.stringify(body):undefined}).then(function(r){
+  if(!r.ok){return r.text().then(function(t){throw new Error('SB '+r.status+' '+String(t).slice(0,140));});}
+  return r.text().then(function(t){return t?JSON.parse(t):null;});
+ });
+}
+function sbLocal(kind){
+ var o={};
+ if(kind==='users'){Object.keys(usersDb).forEach(function(k){o[k]=usersDb[k];});}
+ else if(kind==='merchants'){merchDb.forEach(function(x){if(x&&x.id)o[x.id]=x;});}
+ else if(kind==='offers'){offersDb.forEach(function(x){if(x&&x.id)o[x.id]=x;});}
+ else if(kind==='demands'){demandsDb.forEach(function(x){if(x&&x.id)o[x.id]=x;});}
+ return o;
+}
+function sbWriteLocal(kind,items){
+ try{
+  if(kind==='users'){usersDb=items;localStorage.setItem(USERS_KEY,JSON.stringify(usersDb));}
+  else if(kind==='merchants'){merchDb=Object.keys(items).map(function(k){return items[k];});localStorage.setItem(MERCH_KEY,JSON.stringify(merchDb));}
+  else if(kind==='offers'){offersDb=Object.keys(items).map(function(k){return items[k];});localStorage.setItem(OFFERS_KEY,JSON.stringify(offersDb));}
+  else if(kind==='demands'){demandsDb=Object.keys(items).map(function(k){return items[k];});localStorage.setItem(DEMANDS_KEY,JSON.stringify(demandsDb));}
+ }catch(e){}
+}
+function sbPush(kind){
+ if(!sbReady)return;
+ clearTimeout(sbTimers[kind]);
+ sbTimers[kind]=setTimeout(function(){sbPushNow(kind);},300);
+}
+function sbPushAll(){SB_KINDS.forEach(sbPush);}
+function sbPushNow(kind){
+ if(!sbReady||!sbOn())return;
+ if(sbBusy){sbAgain=true;return;}
+ sbBusy=true;sbAgain=false;
+ var local=sbLocal(kind),sh=sbShadow[kind]||{};
+ var ups=[];
+ Object.keys(local).forEach(function(id){var j=JSON.stringify(local[id]);if(j!==sh[id])ups.push({id:id,data:local[id],updated_at:new Date().toISOString()});});
+ var dels=Object.keys(sh).filter(function(id){return !(id in local);});
+ var p=Promise.resolve();
+ if(ups.length)p=p.then(function(){return sbReq('POST',SB_TAB[kind],'?on_conflict=id',ups,'resolution=merge-duplicates,return=minimal');});
+ if(dels.length)p=p.then(function(){return sbReq('DELETE',SB_TAB[kind],'?id=in.('+dels.map(encodeURIComponent).join(',')+')',null,'return=minimal');});
+ p.then(function(){
+  var ns={},cur=sbLocal(kind);
+  Object.keys(cur).forEach(function(id){ns[id]=JSON.stringify(cur[id]);});
+  sbShadow[kind]=ns;
+  sbBusy=false;sbWarned=false;
+  if(sbRetryTimer){clearTimeout(sbRetryTimer);sbRetryTimer=null;}
+  if(sbAgain){sbAgain=false;sbPushAll();}
+ }).catch(function(e){
+  console.warn('[cloud push]',kind,e);
+  sbBusy=false;
+  if(!sbWarned){sbWarned=true;try{toast('云端同步失败，已暂存本机，稍后自动重试');}catch(_e){}}
+  if(!sbRetryTimer)sbRetryTimer=setTimeout(function(){sbRetryTimer=null;sbWarned=false;sbPull();},15000);
+ });
+}
+function sbPull(cb){
+ if(!sbOn()||sbPulling){if(cb)cb();return;}
+ sbPulling=true;var changedAny=false;
+ var chain=SB_KINDS.reduce(function(p,kind){return p.then(function(){
+  return sbReq('GET',SB_TAB[kind],'?select=id,data&limit=10000').then(function(rows){
+   var cloud={};(rows||[]).forEach(function(r){cloud[r.id]=r.data;});
+   var sh=sbShadow[kind]||{},local=sbLocal(kind),out={},changed=false;
+   Object.keys(local).forEach(function(id){out[id]=local[id];});
+   Object.keys(sh).forEach(function(id){
+    if(!(id in cloud)&&(id in local)&&JSON.stringify(local[id])===sh[id]){delete out[id];changed=true;}
+   });
+   Object.keys(cloud).forEach(function(id){
+    var cj=JSON.stringify(cloud[id]);
+    var lj=(id in local)?JSON.stringify(local[id]):null;
+    var sj=sh[id]||null;
+    if(lj===null){out[id]=cloud[id];changed=true;}
+    else if(cj!==sj){out[id]=cloud[id];changed=true;}
+   });
+   var ns={};Object.keys(cloud).forEach(function(id){ns[id]=JSON.stringify(cloud[id]);});
+   sbShadow[kind]=ns;
+   if(changed){sbWriteLocal(kind,out);changedAny=true;}
+  });
+ },function(e){console.warn('[cloud pull]',kind,e);});},Promise.resolve());
+ chain.then(function(){
+  sbPulling=false;
+  if(changedAny){try{if(!state.modal)render();}catch(e){}}
+  try{sbPushAll();}catch(e){}
+  if(cb)cb();
+ });
+}
+function sbBoot(){
+ if(!sbOn())return;
+ try{
+  document.addEventListener('visibilitychange',function(){if(document.visibilityState==='visible')sbPull();});
+  window.addEventListener('online',function(){sbPull();});
+  window.addEventListener('focus',function(){sbPull();});
+  setInterval(function(){try{if(document.visibilityState==='visible')sbPull();}catch(e){}},45000);
+ }catch(e){}
+ sbPull(function(){sbReady=true;sbPushAll();});
+}
+sbBoot();
 </script>
 </body>
 </html>
